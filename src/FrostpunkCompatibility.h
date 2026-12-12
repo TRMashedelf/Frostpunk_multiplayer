@@ -7,7 +7,9 @@
 #include <algorithm>
 #include <cstdint>
 #include <cstring>
+#include <limits>
 #include <string>
+#include <sstream>
 #include <string_view>
 #include <vector>
 
@@ -102,31 +104,47 @@ struct Image {
 
 inline bool inspectImage(std::uintptr_t base, Image& image) {
     if (!base) return false;
-    __try {
         const auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(base);
-        if (dos->e_magic != IMAGE_DOS_SIGNATURE || dos->e_lfanew <= 0) return false;
-        const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS64*>(base + dos->e_lfanew);
+        if (dos->e_magic != IMAGE_DOS_SIGNATURE ||
+            dos->e_lfanew < static_cast<LONG>(sizeof(IMAGE_DOS_HEADER)) ||
+            static_cast<std::uintptr_t>(dos->e_lfanew) >
+                (std::numeric_limits<std::uintptr_t>::max)() - base) {
+            return false;
+        }
+
+        const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS64*>(
+            base + static_cast<std::uintptr_t>(dos->e_lfanew));
         if (nt->Signature != IMAGE_NT_SIGNATURE ||
             nt->FileHeader.Machine != IMAGE_FILE_MACHINE_AMD64 ||
-            nt->OptionalHeader.Magic != IMAGE_NT_OPTIONAL_HDR64_MAGIC) return false;
+            nt->FileHeader.SizeOfOptionalHeader < sizeof(IMAGE_OPTIONAL_HEADER64) ||
+            nt->OptionalHeader.Magic != IMAGE_NT_OPTIONAL_HDR64_MAGIC ||
+            nt->OptionalHeader.SizeOfImage < sizeof(IMAGE_DOS_HEADER) ||
+            nt->FileHeader.NumberOfSections == 0 ||
+            nt->FileHeader.NumberOfSections > 96) {
+            return false;
+        }
+
         image.base = base;
         image.size = nt->OptionalHeader.SizeOfImage;
         const auto* section = IMAGE_FIRST_SECTION(nt);
         image.sections.clear();
         image.sections.reserve(nt->FileHeader.NumberOfSections);
         for (WORD i = 0; i < nt->FileHeader.NumberOfSections; ++i) {
-            const std::size_t size = std::max<std::size_t>(
-                section[i].Misc.VirtualSize, section[i].SizeOfRawData);
-            if (!size || section[i].VirtualAddress >= image.size) continue;
+            // For an image already mapped by Windows, VirtualSize describes
+            // the section's in-memory extent. Raw size is only a fallback for
+            // unusual PE files that leave VirtualSize at zero; using max()
+            // can make a raw-file tail overlap the next mapped section.
+            const std::size_t size = section[i].Misc.VirtualSize
+                ? section[i].Misc.VirtualSize
+                : section[i].SizeOfRawData;
+            const std::size_t rva = section[i].VirtualAddress;
+            if (!size || rva >= image.size) continue;
             image.sections.push_back({
-                reinterpret_cast<const std::uint8_t*>(base + section[i].VirtualAddress),
-                std::min(size, image.size - section[i].VirtualAddress),
+                reinterpret_cast<const std::uint8_t*>(base + rva),
+                std::min(size, image.size - rva),
                 section[i].Characteristics});
         }
         return !image.sections.empty();
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
-        return false;
-    }
 }
 
 struct Pattern {
@@ -171,13 +189,32 @@ inline bool matches(const std::uint8_t* candidate, const Pattern& pattern) {
     return true;
 }
 
+// Seed RVAs are diagnostic hints; uniqueness is established by a complete section scan.
+struct ScanDiagnostics {
+    std::size_t executableCodeSections = 0;
+    std::size_t bytesScanned = 0;
+    std::size_t matchCount = 0;
+    std::uintptr_t firstMatchRva = 0;
+    std::uintptr_t secondMatchRva = 0;
+    bool seedMatched = false;
+};
+
 inline std::uintptr_t findUnique(const Image& image, std::string_view text,
-                                 std::uintptr_t seed = 0) {
+                                 std::uintptr_t seed = 0,
+                                 ScanDiagnostics* diagnostics = nullptr) {
+    ScanDiagnostics local{};
+    ScanDiagnostics& stats = diagnostics ? *diagnostics : local;
+    stats = {};
+
     const Pattern pattern = parse(text);
     if (pattern.bytes.empty()) return 0;
+
+    // The seed is a useful diagnostic hint, not proof of uniqueness. Always
+    // scan every eligible code section so a stale seed cannot hide a second
+    // match elsewhere in the executable.
     if (seed && image.contains(seed, pattern.bytes.size())) {
         const auto* candidate = reinterpret_cast<const std::uint8_t*>(image.base + seed);
-        if (matches(candidate, pattern)) return seed;
+        stats.seedMatched = matches(candidate, pattern);
     }
 
     std::size_t anchorStart = 0, anchorLength = 0;
@@ -189,13 +226,13 @@ inline std::uintptr_t findUnique(const Image& image, std::string_view text,
     }
     if (anchorLength < 4) return 0;
 
-    std::uintptr_t found = 0;
     for (const auto& section : image.sections) {
-        // Deliberately ignore executable wrapper/binder sections. Frostpunk's
-        // engine code resides in the normal PE .text section.
         if (!(section.characteristics & IMAGE_SCN_CNT_CODE) ||
             !(section.characteristics & IMAGE_SCN_MEM_EXECUTE) ||
             section.size < pattern.bytes.size()) continue;
+
+        ++stats.executableCodeSections;
+        stats.bytesScanned += section.size;
         const auto* cursor = section.begin + anchorStart;
         const auto* end = section.begin + section.size;
         const auto* anchor = pattern.bytes.data() + anchorStart;
@@ -204,17 +241,20 @@ inline std::uintptr_t findUnique(const Image& image, std::string_view text,
             if (hit == end) break;
             if (static_cast<std::size_t>(hit - section.begin) >= anchorStart) {
                 const auto* candidate = hit - anchorStart;
-                if (candidate >= section.begin && candidate + pattern.bytes.size() <= end &&
+                if (candidate >= section.begin &&
+                    candidate + pattern.bytes.size() <= end &&
                     matches(candidate, pattern)) {
                     const auto rva = reinterpret_cast<std::uintptr_t>(candidate) - image.base;
-                    if (found && found != rva) return 0; // ambiguous is unsafe
-                    found = rva;
+                    if (stats.matchCount == 0) stats.firstMatchRva = rva;
+                    else if (stats.matchCount == 1) stats.secondMatchRva = rva;
+                    ++stats.matchCount;
                 }
             }
             cursor = hit + 1;
         }
     }
-    return found;
+
+    return stats.matchCount == 1 ? stats.firstMatchRva : 0;
 }
 
 inline std::uintptr_t ripTarget(const Image& image, std::uintptr_t instruction,
@@ -299,19 +339,35 @@ inline bool resolve(std::uintptr_t base, Profile& out, std::string& error) {
 
     bool allAt161Seeds = true;
     for (const auto& symbol : symbols) {
-        auto value = findUnique(image, symbol.pattern, symbol.seed);
+        ScanDiagnostics scan{};
+        auto value = findUnique(image, symbol.pattern, symbol.seed, &scan);
         if (!value && std::strcmp(symbol.name, "loadingPredicate") == 0) {
-            // 1.6.2 inserted a tiny adjacent accessor between this predicate
-            // and the following function. The predicate itself and its
-            // RIP-relative loading flag remain unchanged.
+            // Frostpunk 1.6.2 inserted an adjacent accessor before the next
+            // function. Try the expanded sequence, but still require a unique
+            // match across all executable code sections.
+            scan = {};
             value = findUnique(image,
                 "0F B6 05 ?? ?? ?? ?? C3 CC CC CC CC CC CC CC CC "
                 "0F B6 81 B9 04 00 00 C3 CC CC CC CC CC CC CC CC "
                 "40 53 48 83 EC 30 80 B9 B3 02 00 00 00 48 8B D9 "
                 "0F 84 ?? ?? ?? ?? 4C 8D 0D ?? ?? ?? ?? 41 B0 02",
-                symbol.seed);
+                symbol.seed, &scan);
         }
-        if (!value) { error = std::string("missing or ambiguous engine signature: ") + symbol.name; return false; }
+        if (!value) {
+            std::ostringstream detail;
+            detail << (scan.matchCount > 1 ? "ambiguous" : "missing")
+                   << " engine signature: " << symbol.name
+                   << " (matches=" << scan.matchCount
+                   << ", executable_code_sections=" << scan.executableCodeSections
+                   << ", bytes_scanned=" << scan.bytesScanned
+                   << ", seed=0x" << std::hex << symbol.seed;
+            if (scan.seedMatched) detail << ", seed_pattern_match=yes";
+            if (scan.firstMatchRva) detail << ", first_match=0x" << scan.firstMatchRva;
+            if (scan.secondMatchRva) detail << ", second_match=0x" << scan.secondMatchRva;
+            detail << ')';
+            error = detail.str();
+            return false;
+        }
         profile.*(symbol.field) = value;
         if (value != symbol.seed) allAt161Seeds = false;
     }
