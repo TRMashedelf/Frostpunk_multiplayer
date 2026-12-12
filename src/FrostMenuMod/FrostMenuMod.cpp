@@ -2106,8 +2106,13 @@ bool installHooks() {
     }
     g_originalMenuPanelCallback = g_callbackHook.original<MenuPanelCallback>();
 
+    static_assert(sizeof(frostcompat::kMainMenuUpdateNewerPrologue) ==
+                  sizeof(kExpectedUpdatePrologue));
+    const auto* expectedUpdatePrologue = g_profile.mainMenuUpdateUsesNewerPrologue
+        ? frostcompat::kMainMenuUpdateNewerPrologue
+        : kExpectedUpdatePrologue;
     if (!g_updateHook.install(updateTarget, reinterpret_cast<void*>(mainMenuUpdateHook),
-                              kExpectedUpdatePrologue, sizeof(kExpectedUpdatePrologue))) {
+                              expectedUpdatePrologue, sizeof(kExpectedUpdatePrologue))) {
         logLine(L"Main-menu update hook signature mismatch; unsupported Frostpunk build.");
         return false;
     }
@@ -2164,9 +2169,13 @@ DWORD WINAPI workerThread(void*) {
         logLine(message);
         return 2;
     }
-    logLine(g_profile.verified161
-        ? L"Compatibility scan selected the verified Frostpunk 1.6.1 profile."
-        : L"Compatibility scan resolved this Frostpunk build from code signatures.");
+    if (g_profile.mainMenuUpdateUsesNewerPrologue) {
+        logLine(L"Compatibility scan selected the structurally verified newer Steam menu profile.");
+    } else {
+        logLine(g_profile.verified161
+            ? L"Compatibility scan selected the verified Frostpunk 1.6.1 profile."
+            : L"Compatibility scan resolved this Frostpunk build from code signatures.");
+    }
     if (!installHooks()) return 2;
     const auto overlayName = frostoverlay::name(GetCurrentProcessId());
     g_overlayMapping = CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE,
