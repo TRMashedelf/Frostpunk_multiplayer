@@ -53,9 +53,12 @@ int wmain(int argc, wchar_t** argv) {
             passed = false;
             continue;
         }
+        const wchar_t* profileName = profile.mainMenuUpdateUsesNewPrologue
+            ? L"newer Steam main-menu profile"
+            : (profile.verified161 ? L"verified 1.6.1" : L"signature profile");
         std::wcout << L"PASS " << path << L" ["
-                   << (profile.verified161 ? L"verified 1.6.1" : L"signature profile")
-                   << L"] menu=0x" << std::hex << profile.mainMenuUpdate
+                   << profileName << L"] menu=0x" << std::hex << profile.mainMenuUpdate
+                   << L" menuVtable=0x" << profile.mainMenuVtable
                    << L" economy=0x" << profile.economy
                    << L" time=0x" << profile.timeObject
                    << L" loading=0x" << profile.loadingFlag << std::dec << L"\n";
