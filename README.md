@@ -31,6 +31,19 @@ same-PC two-copy test helpers are not part of the player release.
 Inside the game, **TRADE** handles resource transfers and **CHAT/SAVE** handles
 chat and synchronized multiplayer saves. Pause and game speed are shared.
 
+## Connect over LAN / direct IP
+
+1. Both players choose **Multiplayer → Local Network**.
+2. The host clicks **HOST** and keeps the displayed port (default 27020).
+3. The host shares their private/local IPv4 address with the other player.
+4. The client enters that address and the same port, then clicks **CONNECT**.
+
+This TCP mode is intended for a trusted home or private LAN. Do not expose the
+port to the public internet or configure router port-forwarding: this experimental
+transport does not yet provide authenticated, encrypted peer connections. Windows
+may ask to allow the game/mod through the private-network firewall; allow it only
+on networks you trust.
+
 ## Compatibility
 
 Frostpunk 1.6.1 and 1.6.2 are supported. The launcher does not reject a game
