@@ -111,7 +111,7 @@ MenuPanelCallback g_originalMenuPanelCallback = nullptr;
 ScenariosPanelUpdate g_originalScenariosPanelUpdate = nullptr;
 ScenariosStartCallback g_originalScenariosStartCallback = nullptr;
 MenuPanelCallback g_originalScenarioRowCallback = nullptr;
-std::atomic<int> g_selectedConnection = -1; // 0 Steam; not a scenario id.
+std::atomic<int> g_selectedConnection = -1; // 0 Steam, 1 LAN; not a scenario id.
 std::atomic<void*> g_lastConfiguredPanel = nullptr;
 std::atomic<void*> g_connectionPanel = nullptr;
 std::atomic_flag g_applyLock = ATOMIC_FLAG_INIT;
@@ -483,6 +483,8 @@ bool configureConnectionPanel(void* panel) {
             constexpr char kConnectionHeader[] = "SELECT CONNECTION";
             constexpr char kSteamTitle[] = "STEAM";
             constexpr char kSteamSummary[] = "STEAM P2P";
+            constexpr char kLanTitle[] = "LOCAL NETWORK";
+            constexpr char kLanSummary[] = "DIRECT IP / LAN";
             constexpr char kSelectTitle[] = "SELECT";
 
             if (void* headerLayout = findElement(root, "HEADER_LAYOUT")) {
@@ -504,10 +506,25 @@ bool configureConnectionPanel(void* panel) {
             }
 
             // SCENARIO_SELECTION_LAYOUT alternates wrappers and dotted separators.
-            // Steam is the only player-facing transport. Direct LAN remains
-            // available only to automated development tests.
+            // Reuse the first two native rows for Steam and direct LAN.
             void* firstSeparator = nextSibling(firstWrapper);
-            void* item = firstSeparator;
+            void* secondWrapper = firstSeparator ? nextSibling(firstSeparator) : nullptr;
+            if (firstSeparator) setVisibility(firstSeparator, false, true, false);
+            if (secondWrapper) {
+                setVisibility(secondWrapper, true, true, false);
+                const bool lanBound = configureConnectionButton(panel, secondWrapper, 1);
+                setText(findText(secondWrapper, "TITLE_TEXT"), kLanTitle);
+                if (void* summary = findText(secondWrapper, "MAIN_STORY_TEXT")) {
+                    setText(summary, kLanSummary);
+                    setVisibility(summary, true, true, false);
+                }
+                if (void* disabled = findElement(secondWrapper, "DISABLED_TEXT"))
+                    setVisibility(disabled, false, true, false);
+                if (void* unlock = findElement(secondWrapper, "UNLOCK_SCENARIO_TEXT"))
+                    setVisibility(unlock, false, true, false);
+                if (!lanBound) logLine(L"LAN SCENARIO_BUTTON type check failed; LAN input not bound.");
+            }
+            void* item = secondWrapper ? nextSibling(secondWrapper) : firstSeparator;
             for (int index = 0; item && index < 32; ++index) {
                 void* following = nextSibling(item);
                 setVisibility(item, false, true, false);
@@ -1449,7 +1466,7 @@ DWORD WINAPI overlayThread(void*) {
 }
 
 DWORD WINAPI showConnectionDialog(void* selected) {
-    (void)selected;
+    const int transport = static_cast<int>(reinterpret_cast<std::uintptr_t>(selected));
     wchar_t path[32768]{};
     GetModuleFileNameW(g_module, path, 32768);
     wchar_t* separator = wcsrchr(path, L'\\');
@@ -1457,8 +1474,11 @@ DWORD WINAPI showConnectionDialog(void* selected) {
         *separator = L'\0';
         const std::wstring directory(path);
         const std::wstring executable = directory + L"\\FrostBridgeNet.exe";
-        const auto otherTitle = L"FrostBridge — LAN — PID " +
+        const auto steamTitle = L"FrostBridge — Steam — PID " +
             std::to_wstring(GetCurrentProcessId());
+        const auto lanTitle = L"FrostBridge — LAN — PID " +
+            std::to_wstring(GetCurrentProcessId());
+        const auto otherTitle = transport == 1 ? steamTitle : lanTitle;
         if(HWND other=FindWindowW(L"FrostBridgeConnectionUI",otherTitle.c_str())) {
             DWORD_PTR ignored=0;
             SendMessageTimeoutW(other,kCloseForTransportSwitch,0,0,
@@ -1466,8 +1486,9 @@ DWORD WINAPI showConnectionDialog(void* selected) {
             for(int attempt=0;attempt<100 &&
                 FindWindowW(L"FrostBridgeConnectionUI",otherTitle.c_str());++attempt) Sleep(10);
         }
-        std::wstring command = L"\"" + executable + L"\" --ui --overlay --steam --pid " +
-            std::to_wstring(GetCurrentProcessId());
+        const auto mode = transport == 1 ? L"--lan" : L"--steam";
+        std::wstring command = L"\"" + executable + L"\" --ui --overlay " +
+            mode + L" --pid " + std::to_wstring(GetCurrentProcessId());
         STARTUPINFOW startup{};
         startup.cb = sizeof(startup);
         PROCESS_INFORMATION process{};
@@ -1475,7 +1496,7 @@ DWORD WINAPI showConnectionDialog(void* selected) {
                            FALSE, CREATE_NO_WINDOW, nullptr, directory.c_str(), &startup, &process)) {
             AllowSetForegroundWindow(process.dwProcessId);
             CloseHandle(process.hThread);
-            logLine(L"Steam connection form opened.");
+            logLine(transport == 1 ? L"LAN connection form opened." : L"Steam connection form opened.");
             // Non-modal. A later click launches a short-lived instance which
             // restores the existing form through its per-city mutex.
             CloseHandle(process.hProcess);
@@ -1494,10 +1515,11 @@ DWORD WINAPI showConnectionDialog(void* selected) {
 }
 
 void openConnectionForm(int index) {
-    if (index != 0) return;
+    if (index < 0 || index > 1) return;
     // A form may be behind the game or minimized. Restore it directly from
     // the input-owning game instead of requiring another confirmation click.
-    const auto title = L"FrostBridge — Steam — PID " +
+    const auto title = std::wstring(L"FrostBridge — ") +
+        (index == 1 ? L"LAN" : L"Steam") + L" — PID " +
         std::to_wstring(GetCurrentProcessId());
     if (HWND window = FindWindowW(L"FrostBridgeConnectionUI", title.c_str())) {
         ShowWindow(window, SW_RESTORE);
@@ -1566,9 +1588,9 @@ void __fastcall scenarioRowCallbackHook(void* owner, void* event) {
     }
     std::uint32_t index = 0;
     if (!event || !safeRead(static_cast<std::uint8_t*>(event) + 0x18, index) ||
-        index != 0) return;
-    g_selectedConnection.store(0, std::memory_order_release);
-    logLine(L"Steam connection selected.");
+        index > 1) return;
+    g_selectedConnection.store(static_cast<int>(index), std::memory_order_release);
+    logLine(index == 0 ? L"Steam connection selected." : L"LAN connection selected.");
     configureConnectionPanel(owner);
     g_openConnectionForm(static_cast<int>(index));
     // Do not call the scenario callback: it checks DLC/progression and opens
@@ -1617,7 +1639,7 @@ bool applyLaunchDifficulty(void* owner, bool story) {
 void __fastcall scenariosStartCallbackHook(void* owner, void* event) {
     if (g_multiplayerMode.load(std::memory_order_acquire)) {
         const int index = g_selectedConnection.load(std::memory_order_acquire);
-        if (index == 0) g_openConnectionForm(0);
+        if (index == 0 || index == 1) g_openConnectionForm(index);
         return;
     }
     if (g_launchControl && frostlaunch::isStory(g_launchControl->mapIndex) &&
