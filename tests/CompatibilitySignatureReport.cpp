@@ -46,6 +46,14 @@ std::uintptr_t parseHex(const std::string& text) {
     return static_cast<std::uintptr_t>(std::stoull(text, nullptr, 16));
 }
 
+std::uintptr_t readPointerSafely(std::uintptr_t address) {
+    __try {
+        return *reinterpret_cast<const std::uintptr_t*>(address);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return 0;
+    }
+}
+
 std::size_t report(const frostcompat::Image& image, const Signature& signature) {
     frostcompat::ScanDiagnostics stats{};
     const auto rva = frostcompat::findUnique(
@@ -208,14 +216,9 @@ int wmain(int argc, wchar_t** argv) {
                 const auto tableRva = frostcompat::findVtableByMethod(image, bindRva, slot);
                 if (!tableRva) continue;
                 foundTable = true;
-                std::uintptr_t method32 = 0;
                 const auto tableAddress = image.base + tableRva;
-                __try {
-                    method32 = *reinterpret_cast<const std::uintptr_t*>(
-                        tableAddress + 32 * sizeof(std::uintptr_t));
-                } __except (EXCEPTION_EXECUTE_HANDLER) {
-                    method32 = 0;
-                }
+                const auto method32 = readPointerSafely(
+                    tableAddress + 32 * sizeof(std::uintptr_t));
                 std::cout << "bind_slot=" << slot
                           << " vtable=0x" << std::hex << tableRva;
                 if (method32 && image.isExecutable(method32)) {
