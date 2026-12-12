@@ -1639,7 +1639,7 @@ bool applyLaunchDifficulty(void* owner, bool story) {
 void __fastcall scenariosStartCallbackHook(void* owner, void* event) {
     if (g_multiplayerMode.load(std::memory_order_acquire)) {
         const int index = g_selectedConnection.load(std::memory_order_acquire);
-        if (index == 0) g_openConnectionForm(0);
+        if (index == 0 || index == 1) g_openConnectionForm(index);
         return;
     }
     if (g_launchControl && frostlaunch::isStory(g_launchControl->mapIndex) &&
