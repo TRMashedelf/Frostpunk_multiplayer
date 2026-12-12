@@ -189,6 +189,7 @@ inline bool matches(const std::uint8_t* candidate, const Pattern& pattern) {
     return true;
 }
 
+// Seed RVAs are diagnostic hints; uniqueness is established by a complete section scan.
 struct ScanDiagnostics {
     std::size_t executableCodeSections = 0;
     std::size_t bytesScanned = 0;
