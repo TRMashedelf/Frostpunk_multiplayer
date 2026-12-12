@@ -13,6 +13,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <iomanip>
 #include <iostream>
 #include <memory>
 #include <mutex>
@@ -2079,13 +2080,14 @@ private:
         try {
             SYSTEMTIME now{};
             GetLocalTime(&now);
-            char stamp[32]{};
-            sprintf_s(stamp, "%04u-%02u-%02u %02u:%02u:%02u.%03u",
-                now.wYear, now.wMonth, now.wDay, now.wHour, now.wMinute,
-                now.wSecond, now.wMilliseconds);
+            std::ostringstream stamp;
+            stamp << std::setfill('0') << std::setw(4) << now.wYear << '-'
+                  << std::setw(2) << now.wMonth << '-' << std::setw(2) << now.wDay
+                  << ' ' << std::setw(2) << now.wHour << ':' << std::setw(2) << now.wMinute
+                  << ':' << std::setw(2) << now.wSecond << '.' << std::setw(3) << now.wMilliseconds;
             std::ofstream file(executableDirectory() / L"FrostBridgeNet.log",
                                std::ios::binary | std::ios::app);
-            if (file) file << '[' << stamp << "] " << text << '\n';
+            if (file) file << '[' << stamp.str() << "] " << text << '\n';
         } catch (...) {
             // Diagnostics must never interrupt a multiplayer session.
         }
