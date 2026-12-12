@@ -1479,12 +1479,12 @@ DWORD WINAPI showConnectionDialog(void* selected) {
         const auto lanTitle = L"FrostBridge — LAN — PID " +
             std::to_wstring(GetCurrentProcessId());
         const auto otherTitle = transport == 1 ? steamTitle : lanTitle;
-        if(HWND other=FindWindowW(L"FrostConnectionUI",otherTitle.c_str())) {
+        if(HWND other=FindWindowW(L"FrostBridgeConnectionUI",otherTitle.c_str())) {
             DWORD_PTR ignored=0;
             SendMessageTimeoutW(other,kCloseForTransportSwitch,0,0,
                 SMTO_ABORTIFHUNG,2000,&ignored);
             for(int attempt=0;attempt<100 &&
-                FindWindowW(L"FrostConnectionUI",otherTitle.c_str());++attempt) Sleep(10);
+                FindWindowW(L"FrostBridgeConnectionUI",otherTitle.c_str());++attempt) Sleep(10);
         }
         const auto mode = transport == 1 ? L"--lan" : L"--steam";
         std::wstring command = L"\"" + executable + L"\" --ui --overlay " +
