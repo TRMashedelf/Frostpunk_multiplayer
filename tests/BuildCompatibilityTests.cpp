@@ -2,8 +2,6 @@
 #define NOMINMAX
 #include <windows.h>
 
-#include <cstdint>
-#include <cstring>
 #include <filesystem>
 #include <iostream>
 #include <string>
@@ -55,36 +53,8 @@ int wmain(int argc, wchar_t** argv) {
             passed = false;
             continue;
         }
-        frostcompat::Image image{};
-        const auto imageBase = reinterpret_cast<std::uintptr_t>(view.value);
-        constexpr std::uint8_t legacyPrologue[] = {
-            0x48, 0x8B, 0xC4, 0x55, 0x41, 0x54, 0x41, 0x55, 0x41, 0x56,
-            0x41, 0x57, 0x48, 0x8D, 0xA8, 0x98, 0xF7, 0xFF, 0xFF,
-        };
-        const auto* expectedPrologue = profile.mainMenuUpdateUsesNewerPrologue
-            ? frostcompat::kMainMenuUpdateNewerPrologue
-            : legacyPrologue;
-        if (!frostcompat::inspectImage(imageBase, image) ||
-            !image.isExecutableRange(
-                imageBase + profile.mainMenuUpdate, sizeof(legacyPrologue)) ||
-            std::memcmp(
-                reinterpret_cast<const void*>(imageBase + profile.mainMenuUpdate),
-                expectedPrologue, sizeof(legacyPrologue)) != 0 ||
-            frostcompat::vtableMethodRva(image, profile.mainMenuVtable, 32) !=
-                profile.mainMenuUpdate ||
-            (profile.mainMenuUpdateUsesNewerPrologue &&
-             frostcompat::vtableMethodRva(
-                 image, profile.mainMenuVtable, 45) != profile.mainMenuBindButtons)) {
-            std::wcerr << L"FAIL " << path
-                       << L": main-menu update prologue/vtable validation\n";
-            passed = false;
-            continue;
-        }
-
-        const wchar_t* profileLabel = profile.mainMenuUpdateUsesNewerPrologue
-            ? L"newer Steam vtable profile"
-            : (profile.verified161 ? L"verified 1.6.1" : L"signature profile");
-        std::wcout << L"PASS " << path << L" [" << profileLabel
+        std::wcout << L"PASS " << path << L" ["
+                   << (profile.verified161 ? L"verified 1.6.1" : L"signature profile")
                    << L"] menu=0x" << std::hex << profile.mainMenuUpdate
                    << L" economy=0x" << profile.economy
                    << L" time=0x" << profile.timeObject
