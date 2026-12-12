@@ -446,9 +446,12 @@ inline bool resolve(std::uintptr_t base, Profile& out, std::string& error) {
         // mainMenuBindButtons = 45 and mainMenuUpdate = 32.
         const auto menuVtable = findVtableByMethod(
             image, profile.mainMenuBindButtons, 45);
+        const auto bindButtonsRva = vtableMethodRva(image, menuVtable, 45);
         const auto updateRva = vtableMethodRva(image, menuVtable, 32);
 
-        if (!menuVtable || !updateRva ||
+        if (!menuVtable ||
+            bindButtonsRva != profile.mainMenuBindButtons ||
+            !updateRva ||
             !image.isExecutableRange(
                 image.base + updateRva, sizeof(kMainMenuUpdateNewerPrologue)) ||
             std::memcmp(
