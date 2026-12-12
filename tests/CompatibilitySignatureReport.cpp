@@ -46,7 +46,7 @@ std::uintptr_t parseHex(const std::string& text) {
     return static_cast<std::uintptr_t>(std::stoull(text, nullptr, 16));
 }
 
-void report(const frostcompat::Image& image, const Signature& signature) {
+std::size_t report(const frostcompat::Image& image, const Signature& signature) {
     frostcompat::ScanDiagnostics stats{};
     const auto rva = frostcompat::findUnique(
         image, signature.pattern, signature.seed, &stats);
@@ -70,6 +70,7 @@ void report(const frostcompat::Image& image, const Signature& signature) {
         std::cout << " resolved=0x" << rva;
 
     std::cout << std::dec << '\n';
+    return stats.matchCount;
 }
 }
 
@@ -184,14 +185,9 @@ int wmain(int argc, wchar_t** argv) {
 
     std::size_t unique = 0, missing = 0, ambiguous = 0;
     for (const auto& signature : signatures) {
-        frostcompat::ScanDiagnostics stats{};
-        const auto rva = frostcompat::findUnique(
-            image, signature.pattern, signature.seed, &stats);
-
-        report(image, signature);
-
-        if (stats.matchCount == 1) ++unique;
-        else if (stats.matchCount == 0) ++missing;
+        const auto matches = report(image, signature);
+        if (matches == 1) ++unique;
+        else if (matches == 0) ++missing;
         else ++ambiguous;
     }
 
