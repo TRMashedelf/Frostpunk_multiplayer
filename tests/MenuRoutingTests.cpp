@@ -36,20 +36,24 @@ int main() {
     scenarioRowCallbackHook(nullptr, event);
     assert(g_selectedConnection == 0);
     assert(openedForms == 1 && openedTransport == 0); // Steam opens directly.
+    index = 1;
+    scenarioRowCallbackHook(nullptr, event);
+    assert(g_selectedConnection == 1);
+    assert(openedForms == 2 && openedTransport == 1); // LAN opens directly.
     index = 2;
     scenarioRowCallbackHook(nullptr, event);
-    assert(g_selectedConnection == 0); // Hidden scenarios are ignored.
+    assert(g_selectedConnection == 1); // Hidden scenarios are ignored.
     scenarioRowCallbackHook(nullptr, nullptr);
-    assert(g_selectedConnection == 0);
-    assert(openedForms == 1); // Hidden/invalid rows never launch anything.
+    assert(g_selectedConnection == 1);
+    assert(openedForms == 2); // Hidden/invalid rows never launch anything.
 
     g_dialogOpen = true; // Avoid a real MessageBox in this headless test.
     scenariosStartCallbackHook(nullptr, event);
-    assert(openedForms == 2 && openedTransport == 0); // Legacy Select still works.
+    assert(openedForms == 3 && openedTransport == 1); // Legacy Select preserves the current transport.
     assert(originalCalls == 1);
     g_multiplayerMode = false;
     scenariosStartCallbackHook(nullptr, event);
     assert(originalCalls == 2);
     assert(openedForms == 2);
-    std::cout << "PASS: Steam-only routing, hidden transports, native scenario isolation.\n";
+    std::cout << "PASS: Steam/LAN routing, hidden scenarios, native scenario isolation.\n";
 }
