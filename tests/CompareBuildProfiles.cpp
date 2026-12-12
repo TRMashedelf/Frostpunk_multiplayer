@@ -24,6 +24,7 @@
 #include <iterator>
 #include <regex>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 #include "../src/FrostpunkCompatibility.h"
@@ -132,6 +133,114 @@ bool getMainMenuBindSignature(const std::filesystem::path& headerPath,
         std::stoull(match[1].str(), nullptr, 16));
     pattern = match[2].str();
     return true;
+}
+
+struct ParsedSignature {
+    std::string name;
+    std::string pattern;
+    std::uintptr_t seed{};
+};
+
+bool getAllFunctionSignatures(
+    const std::filesystem::path& headerPath,
+    std::unordered_map<std::string, ParsedSignature>& output) {
+    std::ifstream input(headerPath, std::ios::binary);
+    if (!input) return false;
+    const std::string source(
+        (std::istreambuf_iterator<char>(input)),
+        std::istreambuf_iterator<char>());
+    const std::regex signatureRegex(
+        R"RX(\{"([^"]+)",\s*&Profile::[A-Za-z0-9_]+,\s*(0x[0-9A-Fa-f]+),\s*"([^"]+)"\})RX");
+    for (std::sregex_iterator it(source.begin(), source.end(), signatureRegex), end;
+         it != end; ++it) {
+        ParsedSignature parsed{
+            (*it)[1].str(),
+            (*it)[3].str(),
+            static_cast<std::uintptr_t>(
+                std::stoull((*it)[2].str(), nullptr, 16))
+        };
+        output.emplace(parsed.name, std::move(parsed));
+    }
+    return !output.empty();
+}
+
+struct HookSpec {
+    const char* name;
+    std::vector<std::uint8_t> expected;
+};
+
+std::vector<HookSpec> hookSpecs() {
+    return {
+        {"mainMenuUpdate", {0x48,0x8B,0xC4,0x55,0x41,0x54,0x41,0x55,0x41,0x56,
+                            0x41,0x57,0x48,0x8D,0xA8,0x98,0xF7,0xFF,0xFF}},
+        {"mainMenuBindButtons", {0x40,0x55,0x57,0x41,0x56,0x48,0x8B,0xEC,0x48,0x83,
+                                 0xEC,0x40,0x48,0xC7,0x45,0xF0,0xFE,0xFF,0xFF,0xFF}},
+        {"menuPanelCallback", {0x40,0x57,0x48,0x83,0xEC,0x30,0x48,0xC7,
+                               0x44,0x24,0x20,0xFE,0xFF,0xFF,0xFF}},
+        {"scenariosPanelUpdate", {0x40,0x57,0x48,0x83,0xEC,0x40,0x48,0xC7,
+                                  0x44,0x24,0x30,0xFE,0xFF,0xFF,0xFF}},
+        {"scenariosStartCallback", {0x48,0x8B,0xC4,0x56,0x57,0x41,0x56,
+                                    0x48,0x81,0xEC,0xB0,0x00,0x00,0x00}},
+        {"scenarioRowCallback", {0x48,0x8B,0xC4,0x55,0x57,0x41,0x54,0x41,
+                                 0x56,0x41,0x57,0x48,0x8D,0x68,0xA1}},
+        {"nativeSave", {0x40,0x57,0x48,0x83,0xEC,0x40,0x48,0xC7,
+                        0x44,0x24,0x20,0xFE,0xFF,0xFF,0xFF}},
+        {"nativeLoad", {0x40,0x57,0x48,0x83,0xEC,0x30,0x48,0xC7,
+                        0x44,0x24,0x20,0xFE,0xFF,0xFF,0xFF}},
+        {"endlessBuild", {0x48,0x8B,0xC4,0x55,0x41,0x54,0x41,0x55,
+                          0x41,0x56,0x41,0x57,0x48,0x8D,0x68,0xA1}},
+        {"endlessShow", {0x48,0x8B,0xC4,0x55,0x41,0x54,0x41,0x55,
+                         0x41,0x56,0x41,0x57,0x48,0x8D,0x68,0xA1}},
+        {"endlessStart", {0x48,0x8B,0xC4,0x55,0x41,0x54,0x41,0x55,
+                          0x41,0x56,0x41,0x57,0x48,0x8D,0x68,0xA1}}
+    };
+}
+
+void reportHook(const char* build, const char* name,
+                const frostcompat::Image& image, std::uintptr_t rva,
+                const std::vector<std::uint8_t>& expected) {
+    std::cout << build << " " << name;
+    if (!rva) {
+        std::cout << " target=missing\n";
+        return;
+    }
+    if (!image.contains(rva, expected.size())) {
+        std::cout << " target_outside_image\n";
+        return;
+    }
+
+    std::vector<std::uint8_t> actual(expected.size());
+    if (!copyBytesSafely(image.base + rva, actual.data(), actual.size())) {
+        std::cout << " target_unreadable\n";
+        return;
+    }
+
+    const bool matches = actual == expected;
+    std::cout << " rva=0x" << std::hex << rva << std::dec
+              << " expected_prefix=" << (matches ? "MATCH" : "DIFF")
+              << " actual=";
+    for (std::size_t i = 0; i < actual.size(); ++i) {
+        if (i) std::cout << ' ';
+        std::cout << std::uppercase << std::hex << std::setw(2)
+                  << std::setfill('0') << static_cast<unsigned>(actual[i]);
+    }
+    std::cout << std::dec << std::setfill(' ') << '\n';
+}
+
+std::uintptr_t referenceHookRva(const frostcompat::Profile& profile,
+                                const std::string& name) {
+    if (name == "mainMenuUpdate") return profile.mainMenuUpdate;
+    if (name == "mainMenuBindButtons") return profile.mainMenuBindButtons;
+    if (name == "menuPanelCallback") return profile.menuPanelCallback;
+    if (name == "scenariosPanelUpdate") return profile.scenariosPanelUpdate;
+    if (name == "scenariosStartCallback") return profile.scenariosStartCallback;
+    if (name == "scenarioRowCallback") return profile.scenarioRowCallback;
+    if (name == "nativeSave") return profile.nativeSave;
+    if (name == "nativeLoad") return profile.nativeLoad;
+    if (name == "endlessBuild") return profile.endlessBuild;
+    if (name == "endlessShow") return profile.endlessShow;
+    if (name == "endlessStart") return profile.endlessStart;
+    return 0;
 }
 
 void printBytes(const frostcompat::Image& image, std::uintptr_t rva,
@@ -246,6 +355,8 @@ int wmain(int argc, wchar_t** argv) {
               << newBindRva << std::dec << '\n';
 
     bool anyCandidate = false;
+    std::uintptr_t newMenuUpdateRva = 0;
+    std::uintptr_t newMenuTableRva = 0;
     for (const auto slot : bindSlots) {
         const auto candidateTable = frostcompat::findVtableByMethod(
             newer.image, newBindRva, slot);
@@ -269,6 +380,12 @@ int wmain(int argc, wchar_t** argv) {
         const auto candidateRva = method32 - newer.image.base;
         std::cout << " slot32_candidate_rva=0x" << candidateRva << '\n';
         printBytes(newer.image, candidateRva, 32);
+        if (newMenuUpdateRva && newMenuUpdateRva != candidateRva) {
+            std::cerr << "Conflicting slot-32 vtable candidates; refusing inference.\n";
+            return 1;
+        }
+        newMenuUpdateRva = candidateRva;
+        newMenuTableRva = candidateTable;
         anyCandidate = true;
     }
 
@@ -277,9 +394,54 @@ int wmain(int argc, wchar_t** argv) {
         return 1;
     }
 
-    std::cout << "\nNOTE: The slot-32 result is a structural candidate only. "
-                 "It must be disassembled and checked against the expected "
-                 "menu-update behavior and hook prologue before any production "
-                 "profile change.\n";
+    std::unordered_map<std::string, ParsedSignature> parsedSignatures;
+    if (!getAllFunctionSignatures(headerPath, parsedSignatures)) {
+        std::cerr << "Could not parse function signatures from header.\n";
+        return 1;
+    }
+
+    std::cout << "\n---- HOOK PROLOGUE VALIDATION ----\n";
+    std::size_t referenceMatches = 0, newerMatches = 0;
+    for (const auto& spec : hookSpecs()) {
+        const std::string name = spec.name;
+        const auto refRva = referenceHookRva(referenceProfile, name);
+        reportHook("REFERENCE", spec.name, reference.image, refRva, spec.expected);
+        if (refRva && reference.image.contains(refRva, spec.expected.size())) {
+            std::vector<std::uint8_t> bytes(spec.expected.size());
+            if (copyBytesSafely(reference.image.base + refRva, bytes.data(), bytes.size()) &&
+                bytes == spec.expected) ++referenceMatches;
+        }
+
+        std::uintptr_t newRva = 0;
+        if (name == "mainMenuUpdate") {
+            newRva = newMenuUpdateRva;
+        } else {
+            const auto found = parsedSignatures.find(name);
+            if (found != parsedSignatures.end()) {
+                frostcompat::ScanDiagnostics stats{};
+                newRva = frostcompat::findUnique(
+                    newer.image, found->second.pattern, found->second.seed, &stats);
+                if (stats.matchCount != 1) newRva = 0;
+            }
+        }
+        reportHook("NEWER", spec.name, newer.image, newRva, spec.expected);
+        if (newRva && newer.image.contains(newRva, spec.expected.size())) {
+            std::vector<std::uint8_t> bytes(spec.expected.size());
+            if (copyBytesSafely(newer.image.base + newRva, bytes.data(), bytes.size()) &&
+                bytes == spec.expected) ++newerMatches;
+        }
+    }
+    std::cout << "hook_prologues_reference_match=" << referenceMatches
+              << "/" << hookSpecs().size()
+              << " newer_match_old_bytes=" << newerMatches
+              << "/" << hookSpecs().size() << '\n';
+    std::cout << "new_main_menu_vtable_rva=0x" << std::hex
+              << newMenuTableRva << " new_main_menu_update_candidate_rva=0x"
+              << newMenuUpdateRva << std::dec << '\n';
+
+    std::cout << "\nNOTE: A matching byte prefix is necessary but not sufficient "
+                 "to validate a hook. New targets must still be checked for "
+                 "instruction boundaries, control-flow safety, and expected "
+                 "runtime behavior before production use.\n";
     return 0;
 }
