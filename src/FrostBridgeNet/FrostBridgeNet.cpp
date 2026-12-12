@@ -12,6 +12,7 @@
 #include <cstdint>
 #include <cstring>
 #include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <memory>
 #include <mutex>
@@ -1258,8 +1259,12 @@ private:
             overlay_.notify("The game mod is not ready to change this resource.");
             return;
         }
-        outgoingTransfer_ = {TransferStage::debit, ++nextTransferId_, resource,
+        const std::uint32_t transferId = ++nextTransferId_;
+        outgoingTransfer_ = {TransferStage::debit, transferId, resource,
             amount, applySequence, 0, 0, std::chrono::steady_clock::now() + std::chrono::seconds(5)};
+        print("[trade] tx=" + std::to_string(transferId) + " phase=debit_requested resource=" +
+              resourceName(resource) + " amount=" + std::to_string(amount) +
+              " apply_sequence=" + std::to_string(applySequence));
         overlay_.notify(("Transferring " + std::to_string(amount) + " ") + resourceName(resource) + "…");
         overlay_.busy(true);
     }
@@ -1278,17 +1283,25 @@ private:
             sendTransferResult({request.id, -2, 0});
             return;
         }
+        print("[trade] tx=" + std::to_string(request.id) + " phase=credit_requested resource=" +
+              resourceName(request.resource) + " amount=" + std::to_string(request.amount));
         const LONG sequence = overlay_.apply(request.resource, request.amount);
         if (!sequence) {
+            print("[trade] tx=" + std::to_string(request.id) + " phase=credit_rejected reason=mod_not_ready");
             sendTransferResult({request.id, -1, 0});
             return;
         }
         incomingTransfer_ = {true, request, sequence};
+        print("[trade] tx=" + std::to_string(request.id) + " phase=credit_queued apply_sequence=" +
+              std::to_string(sequence));
     }
 
     void receiveTransferResult(const TransferResultPayload& result) {
         if (outgoingTransfer_.stage != TransferStage::awaitingPeer ||
             result.id != outgoingTransfer_.id) return;
+        print("[trade] tx=" + std::to_string(result.id) + " phase=peer_result status=" +
+              std::to_string(result.status) + " peer_applied=" + std::to_string(result.applied) +
+              " requested=" + std::to_string(outgoingTransfer_.amount));
         if (result.status == 1 && result.applied == outgoingTransfer_.amount) {
             const std::string message = "You sent " + peerName_ + " " + std::to_string(outgoingTransfer_.amount) + " " +
                 std::string(resourceName(outgoingTransfer_.resource)) + ".";
@@ -1307,6 +1320,9 @@ private:
             outgoingTransfer_ = {};
             return;
         }
+        print("[trade] tx=" + std::to_string(outgoingTransfer_.id) +
+              " phase=refund_requested reason=peer_partial amount=" +
+              std::to_string(outgoingTransfer_.refundAmount));
         outgoingTransfer_.applySequence = overlay_.apply(
             outgoingTransfer_.resource, outgoingTransfer_.refundAmount);
         outgoingTransfer_.stage = TransferStage::refund;
@@ -1320,15 +1336,24 @@ private:
 
         if (outgoingTransfer_.stage == TransferStage::debit) {
             if (const auto applied = overlay_.applied(outgoingTransfer_.applySequence)) {
+                print("[trade] tx=" + std::to_string(outgoingTransfer_.id) +
+                      " phase=debit_result resource=" + resourceName(outgoingTransfer_.resource) +
+                      " requested_delta=" + std::to_string(-outgoingTransfer_.amount) +
+                      " game_applied=" + std::to_string(*applied));
                 if (*applied == -outgoingTransfer_.amount) {
                     const TransferRequestPayload packet{outgoingTransfer_.id,
                         outgoingTransfer_.resource, outgoingTransfer_.amount};
                     if (sendPacket(makePacket(MessageType::transferRequest,
                                               ++sequence_, local_, packet), true)) {
+                        print("[trade] tx=" + std::to_string(outgoingTransfer_.id) +
+                              " phase=peer_request_sent amount=" + std::to_string(outgoingTransfer_.amount));
                         outgoingTransfer_.stage = TransferStage::awaitingPeer;
                         outgoingTransfer_.deadline = now + std::chrono::seconds(2);
                     } else {
                         outgoingTransfer_.refundAmount = outgoingTransfer_.amount;
+                        print("[trade] tx=" + std::to_string(outgoingTransfer_.id) +
+                              " phase=refund_requested reason=peer_send_failed amount=" +
+                              std::to_string(outgoingTransfer_.refundAmount));
                         outgoingTransfer_.applySequence = overlay_.apply(
                             outgoingTransfer_.resource, outgoingTransfer_.refundAmount);
                         outgoingTransfer_.stage = TransferStage::refund;
@@ -1337,6 +1362,9 @@ private:
                     // If the engine clamped a debit, restore precisely what it removed.
                     outgoingTransfer_.refundAmount = *applied < 0 ? -*applied : 0;
                     if (outgoingTransfer_.refundAmount) {
+                        print("[trade] tx=" + std::to_string(outgoingTransfer_.id) +
+                              " phase=refund_requested reason=partial_debit amount=" +
+                              std::to_string(outgoingTransfer_.refundAmount));
                         outgoingTransfer_.applySequence = overlay_.apply(
                             outgoingTransfer_.resource, outgoingTransfer_.refundAmount);
                         outgoingTransfer_.stage = TransferStage::refund;
@@ -1369,12 +1397,19 @@ private:
             }
         } else if (outgoingTransfer_.stage == TransferStage::refund) {
             if (const auto applied = overlay_.applied(outgoingTransfer_.applySequence)) {
+                print("[trade] tx=" + std::to_string(outgoingTransfer_.id) +
+                      " phase=refund_result resource=" + resourceName(outgoingTransfer_.resource) +
+                      " requested=" + std::to_string(outgoingTransfer_.refundAmount) +
+                      " game_applied=" + std::to_string(*applied));
                 overlay_.notify(*applied == outgoingTransfer_.refundAmount
                     ? "The unaccepted resource was returned to the sender."
                     : "Resource rollback failed; check your city.");
                 overlay_.busy(false);
                 outgoingTransfer_ = {};
             } else if (now > outgoingTransfer_.deadline) {
+                print("[trade] tx=" + std::to_string(outgoingTransfer_.id) +
+                      " phase=refund_timeout requested=" +
+                      std::to_string(outgoingTransfer_.refundAmount));
                 overlay_.notify("The game did not confirm the resource rollback.");
                 overlay_.busy(false);
                 outgoingTransfer_ = {};
@@ -1383,6 +1418,11 @@ private:
 
         if (incomingTransfer_.active) {
             if (const auto applied = overlay_.applied(incomingTransfer_.applySequence)) {
+                print("[trade] tx=" + std::to_string(incomingTransfer_.request.id) +
+                      " phase=credit_result resource=" +
+                      resourceName(incomingTransfer_.request.resource) +
+                      " requested=" + std::to_string(incomingTransfer_.request.amount) +
+                      " game_applied=" + std::to_string(*applied));
                 const bool success = *applied == incomingTransfer_.request.amount;
                 lastIncomingResult_ = {incomingTransfer_.request.id, success ? 1 : -1, *applied};
                 sendTransferResult(lastIncomingResult_);
@@ -2034,6 +2074,21 @@ private:
     void log(const std::string& text) {
         std::lock_guard lock(mutex_);
         if (output_.size() < 1024) output_.push_back(text);
+        // The launcher hosts this session without a visible console. Keep a
+        // persistent diagnostic trail beside FrostBridgeNet.exe for support.
+        try {
+            SYSTEMTIME now{};
+            GetLocalTime(&now);
+            char stamp[32]{};
+            sprintf_s(stamp, "%04u-%02u-%02u %02u:%02u:%02u.%03u",
+                now.wYear, now.wMonth, now.wDay, now.wHour, now.wMinute,
+                now.wSecond, now.wMilliseconds);
+            std::ofstream file(executableDirectory() / L"FrostBridgeNet.log",
+                               std::ios::binary | std::ios::app);
+            if (file) file << '[' << stamp << "] " << text << '\n';
+        } catch (...) {
+            // Diagnostics must never interrupt a multiplayer session.
+        }
     }
     void run(const ConnectionOptions& options) {
         try {
