@@ -53,8 +53,13 @@ int wmain(int argc, wchar_t** argv) {
             passed = false;
             continue;
         }
+        const wchar_t* profileKind = profile.verified161
+            ? L"verified 1.6.1"
+            : (profile.mainMenuUpdateFromVtable
+                ? L"newer vtable-validated menu profile"
+                : L"signature profile");
         std::wcout << L"PASS " << path << L" ["
-                   << (profile.verified161 ? L"verified 1.6.1" : L"signature profile")
+                   << profileKind
                    << L"] menu=0x" << std::hex << profile.mainMenuUpdate
                    << L" economy=0x" << profile.economy
                    << L" time=0x" << profile.timeObject
