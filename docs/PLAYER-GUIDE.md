@@ -19,6 +19,22 @@ the same launch settings automatically.
 7. The host selects **Endless** or **Story Scenario**, chooses a map and sets
    the difficulty. The client starts the same selection automatically.
 
+## Direct connection over a local network
+
+1. Both players open **Multiplayer → Local Network**.
+2. The host clicks **HOST** and keeps the default port (27020), unless both
+   players agree to use another port.
+3. The host finds their private IPv4 address (for example, with
+   `ipconfig` → the active adapter's **IPv4 Address**) and sends it to the client.
+4. The client enters that IPv4 address and matching port, then clicks **CONNECT**.
+5. If Windows Firewall prompts, permit the app on the **Private networks** profile
+   only, and only if this is a network you trust.
+
+The default `127.0.0.1` address is for two game processes on the same computer;
+it will not reach another computer. This experimental TCP transport is for trusted
+LANs only. It does not yet authenticate or encrypt peers: do not use it over the
+public internet, do not port-forward it, and do not expose the listening port.
+
 ## In-game tools
 
 - **TRADE** shows both cities and sends selected resources.
