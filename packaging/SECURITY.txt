@@ -1,4 +1,4 @@
-FROSTPUNK MULTIPLAYER - SECURITY AND TRANSPARENCY
+FROSTPUNK MULTIPLAYER - SECURITY AND NETWORK TRANSPARENCY
 
 This community mod does not install a service, create an autostart entry,
 launch PowerShell, modify Microsoft Defender, or download executable files.
@@ -8,14 +8,28 @@ starts or attaches to the supported Frostpunk.exe process and loads
 FrostMenuMod.dll into that process. Security products can classify this form of
 mod loading as suspicious because unrelated malicious software can use similar
 Windows APIs. The launcher verifies that the target is a 64-bit Frostpunk.exe;
-the injected mod then resolves every required engine function from masked code
+the injected mod then resolves required engine functions from masked code
 signatures and stops safely if a signature is missing or ambiguous.
 
-The build is intentionally distributed without a packer, obfuscator,
-self-extracting executable or password-protected archive. Verify all included
-files with SHA256SUMS.txt. The source code is available at:
+Network modes
+-------------
+- Steam P2P is available from the Multiplayer menu's Steam option.
+- Local Network mode uses a direct TCP connection over IPv4. The default
+  listening port is TCP 27020; the host may choose another port.
+- The direct LAN transport does not currently authenticate peers or encrypt
+  traffic. A connecting peer should therefore be treated as untrusted.
+- Use Local Network mode only between computers on a trusted private LAN.
+  Do not use it over the public internet, do not configure port forwarding, and
+  do not expose the listening port to untrusted networks.
+- If Windows Firewall prompts, allow the application on the Private networks
+  profile only, and only for a network you trust. Do not disable the firewall.
 
-https://github.com/Fitchers/Frostpunk_multiplayer
+The build is intentionally distributed without a packer, obfuscator,
+self-extracting executable or password-protected archive. Verify release files
+with SHA256SUMS.txt. The ZIP does not contain Frostpunk game files.
+
+Project source:
+https://github.com/TRMashedelf/Frostpunk_multiplayer
 
 Do not disable antivirus protection or add a broad folder exclusion. Report an
 unexpected detection with the detection name, file name and SHA-256 so it can
