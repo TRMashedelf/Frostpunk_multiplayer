@@ -67,6 +67,7 @@ struct Profile {
     std::uintptr_t saveOwnerVtable{};
     std::uintptr_t economyVtable{};
     bool verified161{};
+    bool mainMenuUpdateUsesNewPrologue{};
 };
 
 struct Section {
@@ -299,6 +300,42 @@ inline std::uintptr_t findVtableByMethod(const Image& image,
     return found;
 }
 
+inline bool readVtableMethod(const Image& image, std::uintptr_t vtableRva,
+                             std::size_t methodSlot, std::uintptr_t& methodRva) {
+    if (methodSlot >= (std::numeric_limits<std::size_t>::max)() /
+                          sizeof(std::uintptr_t)) return false;
+    const std::size_t bytes = (methodSlot + 1) * sizeof(std::uintptr_t);
+    if (!image.contains(vtableRva, bytes)) return false;
+
+    const auto address = image.base + vtableRva;
+    if (address % alignof(std::uintptr_t)) return false;
+    bool inReadOnlySection = false;
+    for (const auto& section : image.sections) {
+        const auto start = reinterpret_cast<std::uintptr_t>(section.begin);
+        if (address < start) continue;
+        const auto offset = address - start;
+        if (offset <= section.size && bytes <= section.size - offset &&
+            (section.characteristics & IMAGE_SCN_MEM_READ) &&
+            !(section.characteristics & IMAGE_SCN_MEM_WRITE)) {
+            inReadOnlySection = true;
+            break;
+        }
+    }
+    if (!inReadOnlySection) return false;
+
+    std::uintptr_t methodAddress = 0;
+    std::memcpy(&methodAddress,
+                reinterpret_cast<const void*>(address +
+                    methodSlot * sizeof(std::uintptr_t)),
+                sizeof(methodAddress));
+    if (methodAddress < image.base || !image.isExecutable(methodAddress)) return false;
+
+    const auto resolvedRva = methodAddress - image.base;
+    if (!image.contains(resolvedRva)) return false;
+    methodRva = resolvedRva;
+    return true;
+}
+
 struct Symbol { const char* name; std::uintptr_t Profile::*field; std::uintptr_t seed; const char* pattern; };
 
 inline bool resolve(std::uintptr_t base, Profile& out, std::string& error) {
@@ -339,6 +376,7 @@ inline bool resolve(std::uintptr_t base, Profile& out, std::string& error) {
 
     bool allAt161Seeds = true;
     for (const auto& symbol : symbols) {
+        if (std::strcmp(symbol.name, "mainMenuUpdate") == 0) continue;
         ScanDiagnostics scan{};
         auto value = findUnique(image, symbol.pattern, symbol.seed, &scan);
         if (!value && std::strcmp(symbol.name, "loadingPredicate") == 0) {
@@ -370,6 +408,52 @@ inline bool resolve(std::uintptr_t base, Profile& out, std::string& error) {
         }
         profile.*(symbol.field) = value;
         if (value != symbol.seed) allAt161Seeds = false;
+    }
+
+    // Keep the original signature as the preferred path. Some newer Steam
+    // builds changed only this function's stack-frame displacement, so the
+    // old signature no longer matches even though the menu vtable layout is
+    // unchanged. In that case, derive slot 32 from the independently resolved
+    // bind-buttons method (slot 45), then verify the candidate's full prologue.
+    ScanDiagnostics mainMenuUpdateScan{};
+    const auto mainMenuUpdate = findUnique(
+        image, symbols[0].pattern, symbols[0].seed, &mainMenuUpdateScan);
+    if (mainMenuUpdate) {
+        profile.mainMenuUpdate = mainMenuUpdate;
+        if (mainMenuUpdate != symbols[0].seed) allAt161Seeds = false;
+    } else {
+        if (mainMenuUpdateScan.matchCount != 0) {
+            error = "ambiguous engine signature: mainMenuUpdate";
+            return false;
+        }
+
+        constexpr std::size_t kMainMenuBindButtonsSlot = 45;
+        constexpr std::size_t kMainMenuUpdateSlot = 32;
+        static constexpr std::uint8_t kNewSteamMainMenuUpdatePrologue[] = {
+            0x48, 0x8B, 0xC4, 0x55, 0x41, 0x54, 0x41, 0x55, 0x41, 0x56,
+            0x41, 0x57, 0x48, 0x8D, 0xA8, 0x48, 0xF7, 0xFF, 0xFF,
+        };
+
+        const auto bindButtonsVtable = findVtableByMethod(
+            image, profile.mainMenuBindButtons, kMainMenuBindButtonsSlot);
+        std::uintptr_t candidateRva = 0;
+        if (!bindButtonsVtable ||
+            !readVtableMethod(image, bindButtonsVtable, kMainMenuUpdateSlot,
+                              candidateRva) ||
+            !image.isExecutable(image.base + candidateRva) ||
+            !image.contains(candidateRva, sizeof(kNewSteamMainMenuUpdatePrologue)) ||
+            std::memcmp(reinterpret_cast<const void*>(image.base + candidateRva),
+                        kNewSteamMainMenuUpdatePrologue,
+                        sizeof(kNewSteamMainMenuUpdatePrologue)) != 0 ||
+            findVtableByMethod(image, candidateRva, kMainMenuUpdateSlot) !=
+                bindButtonsVtable) {
+            error = "mainMenuUpdate signature missing and vtable slot-32 fallback failed validation";
+            return false;
+        }
+
+        profile.mainMenuUpdate = candidateRva;
+        profile.mainMenuUpdateUsesNewPrologue = true;
+        allAt161Seeds = false;
     }
 
     static constexpr const char* kTimeRef = "48 8D 05 ?? ?? ?? ?? 48 89 84 1F C8 04 00 00 4C 89 B4 1F D0 04 00 00 48 8B 15 ?? ?? ?? ?? 49 8B CE E8 ?? ?? ?? ?? 88 84 1F D8 04 00 00 48 8D B7 E0 1D 00 00 49 8B 56 60 48 8D 4C 24 28 E8 ?? ?? ?? ?? 90 4C 8D 85 E8 04 00 00 48 8B D0 48 8B CE";
