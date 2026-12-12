@@ -191,6 +191,47 @@ int wmain(int argc, wchar_t** argv) {
         else ++ambiguous;
     }
 
+    // mainMenuUpdate is virtual slot 32. If the sibling button-binding
+    // method is also present in a vtable, recover that table and inspect slot
+    // 32 as a candidate. This is diagnostic only; it does not validate or
+    // install a hook at the recovered address.
+    const auto bindIt = std::find_if(signatures.begin(), signatures.end(),
+        [](const Signature& s) { return s.name == "mainMenuBindButtons"; });
+    if (bindIt != signatures.end()) {
+        frostcompat::ScanDiagnostics bindStats{};
+        const auto bindRva = frostcompat::findUnique(
+            image, bindIt->pattern, bindIt->seed, &bindStats);
+        if (bindRva) {
+            std::cout << "---- MAIN MENU VTABLE CANDIDATES ----\n";
+            bool foundTable = false;
+            for (std::size_t slot = 0; slot <= 64; ++slot) {
+                const auto tableRva = frostcompat::findVtableByMethod(image, bindRva, slot);
+                if (!tableRva) continue;
+                foundTable = true;
+                std::uintptr_t method32 = 0;
+                const auto tableAddress = image.base + tableRva;
+                __try {
+                    method32 = *reinterpret_cast<const std::uintptr_t*>(
+                        tableAddress + 32 * sizeof(std::uintptr_t));
+                } __except (EXCEPTION_EXECUTE_HANDLER) {
+                    method32 = 0;
+                }
+                std::cout << "bind_slot=" << slot
+                          << " vtable=0x" << std::hex << tableRva;
+                if (method32 && image.isExecutable(method32)) {
+                    std::cout << " slot32_method=0x" << (method32 - image.base);
+                } else {
+                    std::cout << " slot32_method=not_executable";
+                }
+                std::cout << std::dec << '\n';
+            }
+            if (!foundTable) {
+                std::cout << "No vtable entry found for mainMenuBindButtons "
+                             "in slots 0..64.\n";
+            }
+        }
+    }
+
     std::cout << "---- SUMMARY ----\n"
               << "unique=" << unique
               << " missing=" << missing
