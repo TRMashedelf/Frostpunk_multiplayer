@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <cstring>
+#include <limits>
 #include <string>
 #include <sstream>
 #include <string_view>
@@ -103,7 +104,6 @@ struct Image {
 
 inline bool inspectImage(std::uintptr_t base, Image& image) {
     if (!base) return false;
-    __try {
         const auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(base);
         if (dos->e_magic != IMAGE_DOS_SIGNATURE ||
             dos->e_lfanew < static_cast<LONG>(sizeof(IMAGE_DOS_HEADER)) ||
@@ -145,13 +145,9 @@ inline bool inspectImage(std::uintptr_t base, Image& image) {
                 section[i].Characteristics});
         }
         return !image.sections.empty();
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
-        image = {};
-        return false;
-    }
 }
 
-struct Pattern {struct Pattern {
+struct Pattern {
     std::vector<std::uint8_t> bytes;
     std::vector<std::uint8_t> fixed;
 };
