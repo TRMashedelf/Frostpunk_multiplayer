@@ -27,10 +27,10 @@ int main() {
     scenariosStartCallbackHook(nullptr, event);
     assert(originalCalls == 1); // No selection cannot start a real scenario.
     assert(openedForms == 0);
-    index = 1;
+    index = 2;
     scenarioRowCallbackHook(nullptr, event);
     assert(g_selectedConnection == -1);
-    assert(openedForms == 0); // Hidden LAN/scenario rows cannot open a form.
+    assert(openedForms == 0); // Out-of-range scenario rows cannot open a form.
     assert(originalCalls == 1);
     index = 0;
     scenarioRowCallbackHook(nullptr, event);
@@ -54,6 +54,6 @@ int main() {
     g_multiplayerMode = false;
     scenariosStartCallbackHook(nullptr, event);
     assert(originalCalls == 2);
-    assert(openedForms == 2);
+    assert(openedForms == 3);
     std::cout << "PASS: Steam/LAN routing, hidden scenarios, native scenario isolation.\n";
 }
