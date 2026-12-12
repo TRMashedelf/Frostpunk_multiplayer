@@ -15,6 +15,13 @@
 
 namespace frostcompat {
 
+// Prologue observed at main-menu update vtable slot 32 in the newer Steam build.
+inline constexpr std::uint8_t kMainMenuUpdateNewerPrologue[] = {
+    0x48, 0x8B, 0xC4, 0x55, 0x41, 0x54, 0x41, 0x55,
+    0x41, 0x56, 0x41, 0x57, 0x48, 0x8D, 0xA8, 0x48,
+    0xF7, 0xFF, 0xFF,
+};
+
 struct Profile {
     std::uintptr_t mainMenuUpdate{};
     std::uintptr_t mainMenuBindButtons{};
@@ -66,6 +73,7 @@ struct Profile {
     std::uintptr_t timerVtable{};
     std::uintptr_t saveOwnerVtable{};
     std::uintptr_t economyVtable{};
+    bool mainMenuUpdateUsesNewerPrologue{};
     bool verified161{};
 };
 
@@ -95,6 +103,29 @@ struct Image {
         for (const auto& section : sections) {
             const auto start = reinterpret_cast<std::uintptr_t>(section.begin);
             if (address >= start && address < start + section.size)
+                return (section.characteristics & IMAGE_SCN_MEM_READ) != 0 &&
+                       (section.characteristics & IMAGE_SCN_MEM_WRITE) == 0;
+        }
+        return false;
+    }
+    bool isExecutableRange(std::uintptr_t address, std::size_t bytes) const {
+        if (!bytes) return false;
+        for (const auto& section : sections) {
+            const auto start = reinterpret_cast<std::uintptr_t>(section.begin);
+            if (address < start) continue;
+            const auto offset = address - start;
+            if (offset <= section.size && bytes <= section.size - offset)
+                return (section.characteristics & IMAGE_SCN_MEM_EXECUTE) != 0;
+        }
+        return false;
+    }
+    bool isReadOnlyRange(std::uintptr_t address, std::size_t bytes) const {
+        if (!bytes) return false;
+        for (const auto& section : sections) {
+            const auto start = reinterpret_cast<std::uintptr_t>(section.begin);
+            if (address < start) continue;
+            const auto offset = address - start;
+            if (offset <= section.size && bytes <= section.size - offset)
                 return (section.characteristics & IMAGE_SCN_MEM_READ) != 0 &&
                        (section.characteristics & IMAGE_SCN_MEM_WRITE) == 0;
         }
@@ -299,6 +330,35 @@ inline std::uintptr_t findVtableByMethod(const Image& image,
     return found;
 }
 
+// Read one method pointer from a validated read-only vtable and return its RVA.
+// The entire table prefix through the requested slot must remain in one
+// read-only image section, and the resolved method must point into executable code.
+inline std::uintptr_t vtableMethodRva(const Image& image,
+                                      std::uintptr_t vtableRva,
+                                      std::size_t methodSlot) {
+    constexpr std::size_t pointerSize = sizeof(std::uintptr_t);
+    if (!vtableRva ||
+        methodSlot >= (std::numeric_limits<std::size_t>::max)() / pointerSize) {
+        return 0;
+    }
+    const std::size_t tableBytes = (methodSlot + 1) * pointerSize;
+    if (!image.contains(vtableRva, tableBytes) ||
+        vtableRva > (std::numeric_limits<std::uintptr_t>::max)() - image.base) {
+        return 0;
+    }
+
+    const auto tableAddress = image.base + vtableRva;
+    if (!image.isReadOnlyRange(tableAddress, tableBytes)) return 0;
+
+    std::uintptr_t methodAddress = 0;
+    const auto slotAddress = tableAddress + methodSlot * pointerSize;
+    std::memcpy(&methodAddress,
+                reinterpret_cast<const void*>(slotAddress),
+                sizeof(methodAddress));
+    if (methodAddress < image.base || !image.isExecutable(methodAddress)) return 0;
+    return methodAddress - image.base;
+}
+
 struct Symbol { const char* name; std::uintptr_t Profile::*field; std::uintptr_t seed; const char* pattern; };
 
 inline bool resolve(std::uintptr_t base, Profile& out, std::string& error) {
@@ -338,6 +398,7 @@ inline bool resolve(std::uintptr_t base, Profile& out, std::string& error) {
     };
 
     bool allAt161Seeds = true;
+    bool resolveMainMenuUpdateFromVtable = false;
     for (const auto& symbol : symbols) {
         ScanDiagnostics scan{};
         auto value = findUnique(image, symbol.pattern, symbol.seed, &scan);
@@ -354,6 +415,15 @@ inline bool resolve(std::uintptr_t base, Profile& out, std::string& error) {
                 symbol.seed, &scan);
         }
         if (!value) {
+            // The newer Steam executable changed only this method's signature
+            // prologue. Defer it until the uniquely resolved button binder can
+            // identify the menu vtable; all ambiguous scans remain fatal.
+            if (std::strcmp(symbol.name, "mainMenuUpdate") == 0 &&
+                scan.matchCount == 0) {
+                resolveMainMenuUpdateFromVtable = true;
+                allAt161Seeds = false;
+                continue;
+            }
             std::ostringstream detail;
             detail << (scan.matchCount > 1 ? "ambiguous" : "missing")
                    << " engine signature: " << symbol.name
@@ -370,6 +440,29 @@ inline bool resolve(std::uintptr_t base, Profile& out, std::string& error) {
         }
         profile.*(symbol.field) = value;
         if (value != symbol.seed) allAt161Seeds = false;
+    }
+
+    if (resolveMainMenuUpdateFromVtable) {
+        // This slot relationship was compared in the known-good 1.6.2 build
+        // and the newer Steam build: button binder at slot 45, update at 32.
+        const auto menuVtable = findVtableByMethod(
+            image, profile.mainMenuBindButtons, 45);
+        const auto updateRva = vtableMethodRva(image, menuVtable, 32);
+        if (!menuVtable || !updateRva ||
+            !image.isExecutableRange(
+                image.base + updateRva, sizeof(kMainMenuUpdateNewerPrologue)) ||
+            std::memcmp(
+                reinterpret_cast<const void*>(image.base + updateRva),
+                kMainMenuUpdateNewerPrologue,
+                sizeof(kMainMenuUpdateNewerPrologue)) != 0 ||
+            findVtableByMethod(image, updateRva, 32) != menuVtable) {
+            error = "newer mainMenuUpdate failed structural validation";
+            return false;
+        }
+
+        profile.mainMenuUpdate = updateRva;
+        profile.mainMenuVtable = menuVtable;
+        profile.mainMenuUpdateUsesNewerPrologue = true;
     }
 
     static constexpr const char* kTimeRef = "48 8D 05 ?? ?? ?? ?? 48 89 84 1F C8 04 00 00 4C 89 B4 1F D0 04 00 00 48 8B 15 ?? ?? ?? ?? 49 8B CE E8 ?? ?? ?? ?? 88 84 1F D8 04 00 00 48 8D B7 E0 1D 00 00 49 8B 56 60 48 8D 4C 24 28 E8 ?? ?? ?? ?? 90 4C 8D 85 E8 04 00 00 48 8B D0 48 8B CE";
@@ -404,12 +497,16 @@ inline bool resolve(std::uintptr_t base, Profile& out, std::string& error) {
     // gives us their runtime vtables without relying on RTTI names or a build
     // specific .rdata address, and enables attach-time discovery of a panel
     // that was already open before the DLL was loaded.
-    profile.mainMenuVtable = findVtableByMethod(image, profile.mainMenuUpdate, 32);
+    const auto resolvedMainMenuVtable = findVtableByMethod(
+        image, profile.mainMenuUpdate, 32);
     profile.scenariosPanelVtable = findVtableByMethod(
         image, profile.scenariosPanelUpdate, 32);
-    if (!profile.mainMenuVtable || !profile.scenariosPanelVtable) {
+    if (!resolvedMainMenuVtable ||
+        (profile.mainMenuVtable && profile.mainMenuVtable != resolvedMainMenuVtable) ||
+        !profile.scenariosPanelVtable) {
         error = "missing or ambiguous menu controller vtable"; return false;
     }
+    profile.mainMenuVtable = resolvedMainMenuVtable;
 
     profile.verified161 = allAt161Seeds && profile.timeObject == 0x2B6A710 &&
         profile.economy == 0x3FC93B0 && profile.saveOwner == 0x2B68120;
