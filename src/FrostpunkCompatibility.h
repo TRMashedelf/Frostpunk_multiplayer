@@ -66,6 +66,9 @@ struct Profile {
     std::uintptr_t timerVtable{};
     std::uintptr_t saveOwnerVtable{};
     std::uintptr_t economyVtable{};
+    // True only when mainMenuUpdate was recovered from the verified menu vtable
+    // because the original byte signature was absent.
+    bool mainMenuUpdateFromVtable{};
     bool verified161{};
 };
 
@@ -97,6 +100,16 @@ struct Image {
             if (address >= start && address < start + section.size)
                 return (section.characteristics & IMAGE_SCN_MEM_READ) != 0 &&
                        (section.characteristics & IMAGE_SCN_MEM_WRITE) == 0;
+        }
+        return false;
+    }
+    bool isExecutableRange(std::uintptr_t address, std::size_t bytes) const {
+        for (const auto& section : sections) {
+            if (!(section.characteristics & IMAGE_SCN_MEM_EXECUTE)) continue;
+            const auto start = reinterpret_cast<std::uintptr_t>(section.begin);
+            if (address < start) continue;
+            const auto offset = address - start;
+            if (offset <= section.size && bytes <= section.size - offset) return true;
         }
         return false;
     }
@@ -299,6 +312,62 @@ inline std::uintptr_t findVtableByMethod(const Image& image,
     return found;
 }
 
+inline std::uintptr_t vtableMethodRva(const Image& image,
+                                         std::uintptr_t vtableRva,
+                                         std::size_t methodSlot) {
+    const std::size_t bytes = (methodSlot + 1) * sizeof(std::uintptr_t);
+    if (!vtableRva || !image.contains(vtableRva, bytes)) return 0;
+
+    std::uintptr_t method = 0;
+    const auto entryRva = vtableRva + methodSlot * sizeof(std::uintptr_t);
+    std::memcpy(&method,
+                reinterpret_cast<const void*>(image.base + entryRva),
+                sizeof(method));
+    if (method < image.base || !image.isExecutable(method)) return 0;
+    return method - image.base;
+}
+
+inline bool resolveNewerMainMenuUpdate(const Image& image, Profile& profile,
+                                       std::string& error) {
+    // Compared in both executables: BindButtons is virtual slot 45 and
+    // MainMenuUpdate is virtual slot 32.
+    constexpr std::size_t kBindButtonsSlot = 45;
+    constexpr std::size_t kUpdateSlot = 32;
+    constexpr std::uint8_t kExpectedNewUpdatePrologue[] = {
+        0x48, 0x8B, 0xC4, 0x55, 0x41, 0x54, 0x41, 0x55, 0x41, 0x56,
+        0x41, 0x57, 0x48, 0x8D, 0xA8, 0x48, 0xF7, 0xFF, 0xFF,
+    };
+
+    const auto vtable = findVtableByMethod(
+        image, profile.mainMenuBindButtons, kBindButtonsSlot);
+    if (!vtable) {
+        error = "main-menu vtable was not uniquely found through BindButtons slot 45";
+        return false;
+    }
+
+    const auto updateRva = vtableMethodRva(image, vtable, kUpdateSlot);
+    if (!updateRva ||
+        !image.isExecutableRange(image.base + updateRva,
+                                 sizeof(kExpectedNewUpdatePrologue))) {
+        error = "main-menu vtable slot 32 does not point to a complete executable function prefix";
+        return false;
+    }
+
+    const auto* updateBytes =
+        reinterpret_cast<const std::uint8_t*>(image.base + updateRva);
+    if (std::memcmp(updateBytes, kExpectedNewUpdatePrologue,
+                    sizeof(kExpectedNewUpdatePrologue)) != 0) {
+        error = "main-menu vtable slot 32 prologue is not the validated newer-build form";
+        return false;
+    }
+
+    profile.mainMenuUpdate = updateRva;
+    profile.mainMenuVtable = vtable;
+    profile.mainMenuUpdateFromVtable = true;
+    error.clear();
+    return true;
+}
+
 struct Symbol { const char* name; std::uintptr_t Profile::*field; std::uintptr_t seed; const char* pattern; };
 
 inline bool resolve(std::uintptr_t base, Profile& out, std::string& error) {
@@ -306,7 +375,6 @@ inline bool resolve(std::uintptr_t base, Profile& out, std::string& error) {
     if (!inspectImage(base, image)) { error = "Frostpunk.exe is not a valid loaded x64 PE image"; return false; }
     Profile profile{};
     static const Symbol symbols[] = {
-        {"mainMenuUpdate", &Profile::mainMenuUpdate, 0x1A770F0, "48 8B C4 55 41 54 41 55 41 56 41 57 48 8D A8 98 F7 FF FF 48 81 EC 40 09 00 00 48 C7 45 B0 FE FF FF FF 48 89 58 10 48 89 70 18 48 89 78 20 48 8B 05 ?? ?? ?? ?? 48 33 C4 48 89 85 30 08 00 00 4C 8B F9 48 89 4C 24 70 45 33 E4 41 8B F4 44 89 64 24 60"},
         {"mainMenuBindButtons", &Profile::mainMenuBindButtons, 0x1A76B80, "40 55 57 41 56 48 8B EC 48 83 EC 40 48 C7 45 F0 FE FF FF FF 48 89 5C 24 68 48 89 74 24 70 48 8B D9 45 33 F6 4C 89 75 20 48 8D 15 ?? ?? ?? ?? 48 8D 4D 20 E8 ?? ?? ?? ?? 90 48 8B 83 A8 00 00 00 48 85 C0 74 ?? 48 8B 08 EB ?? 49 8B CE 4C 89 74 24 20"},
         {"menuPanelCallback", &Profile::menuPanelCallback, 0x1A748E0, "40 57 48 83 EC 30 48 C7 44 24 20 FE FF FF FF 48 89 5C 24 40 48 89 74 24 50 48 8B F2 48 8D 0D ?? ?? ?? ?? E8 ?? ?? ?? ?? 48 8B 58 18 48 89 5C 24 48 48 8D 7B 10 48 85 DB 74 ?? B8 01 00 00 00 F0 0F C1 07 48 8B 5C 24 48 45 33 C0 8B 56 18 48 8B CB"},
         {"scenariosPanelUpdate", &Profile::scenariosPanelUpdate, 0x1A7B180, "40 57 48 83 EC 40 48 C7 44 24 30 FE FF FF FF 48 89 5C 24 58 48 89 74 24 60 48 8B F9 E8 ?? ?? ?? ?? 48 8B 87 50 01 00 00 33 F6 48 85 C0 74 ?? 48 39 30 74 ?? 48 8D 0D ?? ?? ?? ?? E8 ?? ?? ?? ?? 48 8B C8 E8 ?? ?? ?? ?? 84 C0 74 ?? 40 38 35 ?? ?? ?? ??"},
@@ -372,6 +440,42 @@ inline bool resolve(std::uintptr_t base, Profile& out, std::string& error) {
         if (value != symbol.seed) allAt161Seeds = false;
     }
 
+    // Prefer the original signature on existing builds. A missing signature
+    // may use the structural fallback; ambiguous matches must still be rejected.
+    constexpr std::uintptr_t kMainMenuUpdateSeed = 0x1A770F0;
+    constexpr const char* kMainMenuUpdatePattern =
+        "48 8B C4 55 41 54 41 55 41 56 41 57 48 8D A8 98 F7 FF FF "
+        "48 81 EC 40 09 00 00 48 C7 45 B0 FE FF FF FF 48 89 58 10 "
+        "48 89 70 18 48 89 78 20 48 8B 05 ?? ?? ?? ?? 48 33 C4 "
+        "48 89 85 30 08 00 00 4C 8B F9 48 89 4C 24 70 45 33 E4 "
+        "41 8B F4 44 89 64 24 60";
+    ScanDiagnostics mainMenuUpdateScan{};
+    profile.mainMenuUpdate = findUnique(
+        image, kMainMenuUpdatePattern, kMainMenuUpdateSeed, &mainMenuUpdateScan);
+    if (profile.mainMenuUpdate) {
+        if (profile.mainMenuUpdate != kMainMenuUpdateSeed) allAt161Seeds = false;
+    } else if (mainMenuUpdateScan.matchCount > 0) {
+        std::ostringstream detail;
+        detail << "ambiguous engine signature: mainMenuUpdate (matches="
+               << mainMenuUpdateScan.matchCount << ", seed=0x" << std::hex
+               << kMainMenuUpdateSeed << ')';
+        error = detail.str();
+        return false;
+    } else {
+        std::string fallbackError;
+        if (!resolveNewerMainMenuUpdate(image, profile, fallbackError)) {
+            std::ostringstream detail;
+            detail << "missing engine signature: mainMenuUpdate; "
+                   << fallbackError << " (executable_code_sections="
+                   << mainMenuUpdateScan.executableCodeSections
+                   << ", bytes_scanned=" << mainMenuUpdateScan.bytesScanned
+                   << ", seed=0x" << std::hex << kMainMenuUpdateSeed << ')';
+            error = detail.str();
+            return false;
+        }
+        allAt161Seeds = false;
+    }
+
     static constexpr const char* kTimeRef = "48 8D 05 ?? ?? ?? ?? 48 89 84 1F C8 04 00 00 4C 89 B4 1F D0 04 00 00 48 8B 15 ?? ?? ?? ?? 49 8B CE E8 ?? ?? ?? ?? 88 84 1F D8 04 00 00 48 8D B7 E0 1D 00 00 49 8B 56 60 48 8D 4C 24 28 E8 ?? ?? ?? ?? 90 4C 8D 85 E8 04 00 00 48 8B D0 48 8B CE";
     static constexpr const char* kEconomyRef = "48 8D 05 ?? ?? ?? ?? 48 89 84 3B C8 04 00 00 4C 89 B4 3B D0 04 00 00 48 8B 15 ?? ?? ?? ?? 49 8B CE E8 ?? ?? ?? ?? 88 84 3B D8 04 00 00 49 8B 56 60 48 8D 8D 08 01 00 00 E8 ?? ?? ?? ?? 90 4C 8D 85 E8 04 00 00 48 8B D0 48 8B CE E8 ?? ?? ?? ??";
     static constexpr const char* kDiscontentRef = "48 8D 05 ?? ?? ?? ?? 48 89 84 3B C8 04 00 00 4C 89 B4 3B D0 04 00 00 48 8B 15 ?? ?? ?? ?? 49 8B CE E8 ?? ?? ?? ?? 88 84 3B D8 04 00 00 49 8B 56 60 48 8D 8D 60 03 00 00 E8 ?? ?? ?? ?? 90 4C 8D 85 E8 04 00 00 48 8B D0 48 8B CE E8 ?? ?? ?? ??";
@@ -404,11 +508,17 @@ inline bool resolve(std::uintptr_t base, Profile& out, std::string& error) {
     // gives us their runtime vtables without relying on RTTI names or a build
     // specific .rdata address, and enables attach-time discovery of a panel
     // that was already open before the DLL was loaded.
-    profile.mainMenuVtable = findVtableByMethod(image, profile.mainMenuUpdate, 32);
+    if (!profile.mainMenuVtable) {
+        profile.mainMenuVtable = findVtableByMethod(image, profile.mainMenuUpdate, 32);
+    }
     profile.scenariosPanelVtable = findVtableByMethod(
         image, profile.scenariosPanelUpdate, 32);
-    if (!profile.mainMenuVtable || !profile.scenariosPanelVtable) {
-        error = "missing or ambiguous menu controller vtable"; return false;
+    if (!profile.mainMenuVtable ||
+        vtableMethodRva(image, profile.mainMenuVtable, 32) != profile.mainMenuUpdate ||
+        vtableMethodRva(image, profile.mainMenuVtable, 45) != profile.mainMenuBindButtons ||
+        !profile.scenariosPanelVtable) {
+        error = "missing, ambiguous, or inconsistent menu controller vtable";
+        return false;
     }
 
     profile.verified161 = allAt161Seeds && profile.timeObject == 0x2B6A710 &&
