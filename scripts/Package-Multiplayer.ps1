@@ -70,7 +70,7 @@ $zip=[System.IO.Compression.ZipFile]::OpenRead($archive)
 try {
     $prefix=(Split-Path $destination -Leaf)+'/'
     $expected=@($manifestFiles + 'SHA256SUMS.txt' | ForEach-Object { $prefix+$_ } | Sort-Object)
-    $actual=@($zip.Entries | Where-Object { $_.Name } | ForEach-Object { $_.FullName.Replace('\\','/') } | Sort-Object)
+    $actual=@($zip.Entries | Where-Object { $_.Name } | ForEach-Object { $_.FullName.Replace([char]92,[char]47) } | Sort-Object)
     if (Compare-Object -ReferenceObject $expected -DifferenceObject $actual) {
         throw 'The ZIP contents do not match the public release allowlist.'
     }
