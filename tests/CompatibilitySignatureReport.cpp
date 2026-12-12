@@ -176,8 +176,8 @@ int wmain(int argc, wchar_t** argv) {
         return 2;
     }
 
-    std::wcout << L"Executable: " << exePath.wstring() << L'\n';
-    std::wcout << L"Header:     " << headerPath.wstring() << L'\n';
+    std::cout << "Executable: " << exePath.string() << '\n';
+    std::cout << "Header:     " << headerPath.string() << '\n';
     std::cout << "Signatures parsed: " << signatures.size() << '\n';
     std::cout << "Image size: 0x" << std::hex << image.size << std::dec << '\n';
     std::cout << "---- FUNCTION AND DATA SIGNATURE RESULTS ----\n";
